@@ -1,0 +1,24 @@
+#!/usr/bin/env php
+<?php
+
+declare(strict_types=1);
+
+use Glow\Application;
+use Glow\Console\Console;
+use Glow\Support\Dotenv;
+
+require __DIR__ . '/src/bootstrap/autoload.php';
+
+Dotenv::load(__DIR__ . '/.env');
+
+$app = new Application(__DIR__);
+
+$app->loadConfig($app->basePath('config/app.php'));
+
+foreach ($app->config('providers', []) as $provider) {
+    $app->register($provider);
+}
+
+$app->boot();
+
+exit($app->make(Console::class)->run($argv));
