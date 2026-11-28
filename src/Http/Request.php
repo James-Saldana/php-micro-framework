@@ -2,375 +2,158 @@
 
 declare(strict_types=1);
 
-namespace App\Http;
+namespace Glow\Http;
 
-/**
- * Immutable HTTP request representation.
- *
- * This class provides a clean, object-oriented interface to the HTTP request,
- * including method, URI, headers, and body.
- */
-final readonly class Request
+class Request
 {
-    private string $method;
-    private string $uri;
-    private string $queryString;
-    /** @var array<string, string> */
-    private array $queryParams;
-    /** @var array<string, string> */
-    private array $headers;
-    /** @var array<string, mixed> */
-    private array $server;
-    private string $body;
-    /** @var array<string, mixed> */
-    private array $parsedBody;
-    /** @var array<string, mixed> */
-    private array $attributes;
-
-    /**
-     * @param array<string, string> $headers
-     * @param array<string, mixed> $server
-     * @param array<string, mixed> $parsedBody
-     * @param array<string, mixed> $attributes
-     */
     public function __construct(
-        string $method,
-        string $uri,
-        string $queryString = '',
-        array $queryParams = [],
-        array $headers = [],
-        array $server = [],
-        string $body = '',
-        array $parsedBody = [],
-        array $attributes = []
+        protected string $method,
+        protected string $uri,
+        protected array $query = [],
+        protected array $body = [],
+        protected array $headers = [],
+        protected array $attributes = [],
+        protected array $cookies = [],
+        protected ?string $ip = null,
     ) {
-        $this->method = strtoupper($method);
-        $this->uri = $uri;
-        $this->queryString = $queryString;
-        $this->queryParams = $queryParams;
-        $this->headers = $headers;
-        $this->server = $server;
-        $this->body = $body;
-        $this->parsedBody = $parsedBody;
-        $this->attributes = $attributes;
     }
 
-    /**
-     * Get the HTTP method.
-     */
-    public function getMethod(): string
+    public static function capture(): static
+    {
+        $uri = parse_url($_SERVER['REQUEST_URI'] ?? '/', PHP_URL_PATH) ?: '/';
+
+        $body = $_POST;
+        $contentType = $_SERVER['CONTENT_TYPE'] ?? '';
+        if (stripos($contentType, 'application/json') !== false) {
+            $raw = file_get_contents('php://input');
+            $decoded = json_decode($raw ?: '[]', true);
+            if (is_array($decoded)) {
+                $body = array_merge($body, $decoded);
+            }
+        }
+
+        $headers = [];
+        foreach ($_SERVER as $key => $value) {
+            if (str_starts_with($key, 'HTTP_')) {
+                $name = strtolower(str_replace('_', '-', substr($key, 5)));
+                $headers[$name] = $value;
+            }
+        }
+        if (isset($_SERVER['CONTENT_TYPE'])) {
+            $headers['content-type'] = $_SERVER['CONTENT_TYPE'];
+        }
+
+        return new static(
+            strtoupper($_SERVER['REQUEST_METHOD'] ?? 'GET'),
+            '/' . ltrim((string) $uri, '/'),
+            $_GET,
+            $body,
+            $headers,
+            [],
+            $_COOKIE,
+            $_SERVER['REMOTE_ADDR'] ?? null,
+        );
+    }
+
+    public static function create(string $method, string $uri, array $query = [], array $body = []): static
+    {
+        return new static(strtoupper($method), '/' . ltrim($uri, '/'), $query, $body);
+    }
+
+    public function method(): string
     {
         return $this->method;
     }
 
-    /**
-     * Get the request URI (path + query string).
-     */
-    public function getUri(): string
+    public function uri(): string
     {
         return $this->uri;
     }
 
-    /**
-     * Get the path part of the URI (without query string).
-     */
-    public function getPath(): string
+    public function path(): string
     {
-        if (($pos = strpos($this->uri, '?')) !== false) {
-            return substr($this->uri, 0, $pos);
+        return $this->uri;
+    }
+
+    public function isMethod(string $method): bool
+    {
+        return $this->method === strtoupper($method);
+    }
+
+    public function query(?string $key = null, mixed $default = null): mixed
+    {
+        if ($key === null) {
+            return $this->query;
         }
-        return $this->uri;
+
+        return $this->query[$key] ?? $default;
     }
 
-    /**
-     * Get the query string.
-     */
-    public function getQueryString(): string
+    public function input(?string $key = null, mixed $default = null): mixed
     {
-        return $this->queryString;
+        $source = array_merge($this->query, $this->body);
+
+        if ($key === null) {
+            return $source;
+        }
+
+        return $source[$key] ?? $default;
     }
 
-    /**
-     * Get all query parameters.
-     *
-     * @return array<string, string>
-     */
-    public function getQueryParams(): array
+    public function only(array $keys): array
     {
-        return $this->queryParams;
+        $source = array_merge($this->query, $this->body);
+
+        return array_intersect_key($source, array_flip($keys));
     }
 
-    /**
-     * Get a specific query parameter.
-     *
-     * @param string $key The parameter key
-     * @param mixed $default Default value if not found
-     * @return mixed
-     */
-    public function getQueryParam(string $key, mixed $default = null): mixed
+    public function header(string $name, mixed $default = null): mixed
     {
-        return $this->queryParams[$key] ?? $default;
+        return $this->headers[strtolower($name)] ?? $default;
     }
 
-    /**
-     * Get all headers.
-     *
-     * @return array<string, string>
-     */
-    public function getHeaders(): array
+    public function headers(): array
     {
         return $this->headers;
     }
 
-    /**
-     * Get a specific header value.
-     *
-     * @param string $name Header name (case-insensitive)
-     * @param string|null $default Default value if not found
-     */
-    public function getHeader(string $name, ?string $default = null): ?string
+    public function cookie(string $name, mixed $default = null): mixed
     {
-        $name = strtolower($name);
-        foreach ($this->headers as $key => $value) {
-            if (strtolower($key) === $name) {
-                return $value;
-            }
-        }
-        return $default;
+        return $this->cookies[$name] ?? $default;
     }
 
-    /**
-     * Check if a header exists.
-     */
-    public function hasHeader(string $name): bool
+    public function ip(): ?string
     {
-        return $this->getHeader($name) !== null;
+        return $this->ip;
     }
 
-    /**
-     * Get the raw request body.
-     */
-    public function getBody(): string
-    {
-        return $this->body;
-    }
-
-    /**
-     * Get the parsed request body (typically for POST/PUT/PATCH).
-     *
-     * @return array<string, mixed>
-     */
-    public function getParsedBody(): array
-    {
-        return $this->parsedBody;
-    }
-
-    /**
-     * Get a specific value from the parsed body.
-     *
-     * @param string $key The key to retrieve
-     * @param mixed $default Default value if not found
-     * @return mixed
-     */
-    public function getParsedBodyParam(string $key, mixed $default = null): mixed
-    {
-        return $this->parsedBody[$key] ?? $default;
-    }
-
-    /**
-     * Get all route attributes.
-     *
-     * @return array<string, mixed>
-     */
-    public function getAttributes(): array
-    {
-        return $this->attributes;
-    }
-
-    /**
-     * Get a specific route attribute.
-     *
-     * @param string $key The attribute key
-     * @param mixed $default Default value if not found
-     * @return mixed
-     */
-    public function getAttribute(string $key, mixed $default = null): mixed
+    public function attribute(string $key, mixed $default = null): mixed
     {
         return $this->attributes[$key] ?? $default;
     }
 
-    /**
-     * Check if an attribute exists.
-     */
-    public function hasAttribute(string $key): bool
+    public function setAttribute(string $key, mixed $value): static
     {
-        return array_key_exists($key, $this->attributes);
+        $this->attributes[$key] = $value;
+
+        return $this;
     }
 
-    /**
-     * Get server variables.
-     *
-     * @return array<string, mixed>
-     */
-    public function getServer(): array
+    public function routeParameters(): array
     {
-        return $this->server;
+        return $this->attributes['_route_params'] ?? [];
     }
 
-    /**
-     * Get a specific server variable.
-     *
-     * @param string $key The server variable key
-     * @param mixed $default Default value if not found
-     * @return mixed
-     */
-    public function getServerParam(string $key, mixed $default = null): mixed
+    public function setRouteParameters(array $parameters): static
     {
-        return $this->server[$key] ?? $default;
+        $this->attributes['_route_params'] = $parameters;
+
+        return $this;
     }
 
-    /**
-     * Check if the request is AJAX (X-Requested-With: XMLHttpRequest).
-     */
-    public function isAjax(): bool
-    {
-        return strtolower($this->getHeader('X-Requested-With') ?? '') === 'xmlhttprequest';
-    }
-
-    /**
-     * Check if the request expects JSON (Accept: application/json).
-     */
     public function expectsJson(): bool
     {
-        $accept = strtolower($this->getHeader('Accept') ?? '');
-        return str_contains($accept, 'application/json');
-    }
-
-    /**
-     * Check if the request is HTTPS.
-     */
-    public function isSecure(): bool
-    {
-        return ($this->server['HTTPS'] ?? '') === 'on'
-            || ($this->server['SERVER_PORT'] ?? '') === '443'
-            || ($this->server['HTTP_X_FORWARDED_PROTO'] ?? '') === 'https';
-    }
-
-    /**
-     * Get the client IP address.
-     */
-    public function getClientIp(): string
-    {
-        $headers = [
-            'HTTP_CF_CONNECTING_IP',
-            'HTTP_X_FORWARDED_FOR',
-            'HTTP_X_REAL_IP',
-            'REMOTE_ADDR',
-        ];
-
-        foreach ($headers as $header) {
-            if (!empty($this->server[$header])) {
-                $ip = $this->server[$header];
-                // Handle comma-separated list (X-Forwarded-For)
-                if (str_contains($ip, ',')) {
-                    $ip = trim(explode(',', $ip)[0]);
-                }
-                if (filter_var($ip, FILTER_VALIDATE_IP)) {
-                    return $ip;
-                }
-            }
-        }
-
-        return $this->server['REMOTE_ADDR'] ?? '0.0.0.0';
-    }
-
-    /**
-     * Get the request scheme (http or https).
-     */
-    public function getScheme(): string
-    {
-        return $this->isSecure() ? 'https' : 'http';
-    }
-
-    /**
-     * Get the host.
-     */
-    public function getHost(): string
-    {
-        return $this->server['HTTP_HOST'] ?? $this->server['SERVER_NAME'] ?? 'localhost';
-    }
-
-    /**
-     * Get the full URL.
-     */
-    public function getUrl(): string
-    {
-        $scheme = $this->getScheme();
-        $host = $this->getHost();
-        $uri = $this->getUri();
-
-        // Ensure URI starts with /
-        if ($uri && $uri[0] !== '/') {
-            $uri = '/' . $uri;
-        }
-
-        return "{$scheme}://{$host}{$uri}";
-    }
-
-    /**
-     * Create a request from superglobals.
-     */
-    public static function fromGlobals(): self
-    {
-        $method = $_SERVER['REQUEST_METHOD'] ?? 'GET';
-        $uri = $_SERVER['REQUEST_URI'] ?? '/';
-        $queryString = $_SERVER['QUERY_STRING'] ?? '';
-        $queryParams = $_GET ?? [];
-
-        // Normalize headers
-        $headers = [];
-        foreach ($_SERVER as $key => $value) {
-            if (str_starts_with($key, 'HTTP_')) {
-                $headerName = str_replace('_', '-', substr($key, 5));
-                $headers[$headerName] = $value;
-            }
-        }
-
-        // Add Content-Type and Content-Length
-        if (isset($_SERVER['CONTENT_TYPE'])) {
-            $headers['Content-Type'] = $_SERVER['CONTENT_TYPE'];
-        }
-        if (isset($_SERVER['CONTENT_LENGTH'])) {
-            $headers['Content-Length'] = $_SERVER['CONTENT_LENGTH'];
-        }
-
-        // Get raw body
-        $body = file_get_contents('php://input') ?: '';
-
-        // Parse body based on content type
-        $parsedBody = [];
-        $contentType = $headers['Content-Type'] ?? '';
-
-        if (str_contains($contentType, 'application/json')) {
-            $decoded = json_decode($body, true);
-            $parsedBody = is_array($decoded) ? $decoded : [];
-        } elseif (str_contains($contentType, 'application/x-www-form-urlencoded')) {
-            $parsedBody = $_POST ?? [];
-        } elseif (str_contains($contentType, 'multipart/form-data')) {
-            $parsedBody = $_POST ?? [];
-            $parsedBody['_FILES'] = $_FILES ?? [];
-        }
-
-        return new self(
-            $method,
-            $uri,
-            $queryString,
-            $queryParams,
-            $headers,
-            $_SERVER,
-            $body,
-            $parsedBody,
-            []
-        );
+        return str_contains((string) $this->header('accept'), 'application/json')
+            || str_contains((string) $this->header('content-type'), 'application/json');
     }
 }
